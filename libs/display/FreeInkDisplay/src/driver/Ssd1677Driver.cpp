@@ -518,6 +518,7 @@ void Ssd1677Driver::initController(EpdBus& bus) {
       bus.data(entry.data, entry.size);
     }
     _isScreenOn = false;
+    _poweredOffBetweenFrames = false;
     _needsInitialFull = !opm;
     if (opm) {
       bus.waitBusy("Picco OPM auto fill");
@@ -570,6 +571,7 @@ void Ssd1677Driver::initController(EpdBus& bus) {
   bus.waitBusy(" CMD_AUTO_WRITE_RED_RAM");
 
   _isScreenOn = false;
+  _poweredOffBetweenFrames = false;
   // Override boards can't use _isScreenOn to detect a cold start (their fast
   // sequence powers down after every page), so arm an explicit one-shot full
   // refresh for the first paint — it clears the boot screen and seeds the baseline.
@@ -807,9 +809,10 @@ void Ssd1677Driver::powerOn(EpdBus& bus) {
 }
 
 void Ssd1677Driver::powerOffBetweenFrames(EpdBus& bus) {
-  // Picco idle shutdown uses BUSY, with one tick for command propagation.
-  // Other callers keep their existing production shutdown timing.
+  if (!_isScreenOn) return;
+  // Idle shutdown uses BUSY, with one tick for command propagation.
   powerOffController(bus, 1);
+  _poweredOffBetweenFrames = true;
 }
 
 void Ssd1677Driver::powerOffController(EpdBus& bus, uint16_t settleMs) {
@@ -1013,14 +1016,15 @@ void Ssd1677Driver::displayImpl(EpdBus& bus, const uint8_t* fb, const uint8_t* p
       mode = (_cfg.halfSeqOverride != 0 || _cfg.initialHalfRefresh) ? RefreshMode::Half : RefreshMode::Full;
     }
     _needsInitialFull = false;
-  } else if (!turnOff && !_isScreenOn && _cfg.fullSeqOverride == 0) {
+  } else if (!turnOff && !_isScreenOn && !_poweredOffBetweenFrames && _cfg.fullSeqOverride == 0) {
     // X4-class cold start: panel asleep -> a (warmed) HALF full-clear. Override
     // boards skip this — their fast sequence self-powers, so _isScreenOn is false
     // every page and forcing HALF would make every page a slow full-waveform flash.
-    // A turnOff caller powers the panel down itself after every refresh, so
-    // !_isScreenOn carries no cold-start signal there either; leave it gated.
+    // A turnOff or idle-powerOffBetweenFrames caller powers the panel down itself
+    // while retaining RAM, so !_isScreenOn carries no cold-start signal there.
     mode = RefreshMode::Half;
   }
+  _poweredOffBetweenFrames = false;
 
   // Leaving grayscale content without the firmware's cleanup: stock parity — the
   // OEM firmware has NO revert waveform (its grayscale sequence just resyncs RED

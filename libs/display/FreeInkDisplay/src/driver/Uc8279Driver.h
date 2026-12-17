@@ -40,6 +40,12 @@ class Uc8279Driver : public PanelDriver {
 
   void begin(EpdBus& bus) override;
   void deepSleep(EpdBus& bus) override;
+  void powerOffBetweenFrames(EpdBus& bus) override {
+    if (!_isScreenOn) return;
+    bus.cmd(0x02);
+    bus.waitBusy("8279_POF");
+    _isScreenOn = false;
+  }
 
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
   bool displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
