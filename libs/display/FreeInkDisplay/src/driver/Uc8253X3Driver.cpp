@@ -269,6 +269,7 @@ void Uc8253X3Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev
   // cleanBaseNeeded on forever.
   _grayState.lsbValid = false;
   _redRamSynced = true;
+  _dtm1StaleAfterBase = false;
 
   // First differential after a full garbles on X3; spend a no-op fast settle of
   // the just-displayed frame so the caller's next diff is clean.
@@ -285,6 +286,83 @@ void Uc8253X3Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev
   }
   _forceFullSyncNext = false;
   _forcedConditionPassesNext = 0;
+}
+
+bool Uc8253X3Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
+  const bool fastEligible = mode == RefreshMode::Fast && !_directGrayOnPanel && !_inGrayscaleMode &&
+                            (_isScreenOn || turnOff) && _redRamSynced && _initialFullSyncsRemaining == 0 &&
+                            !_forceFullSyncNext;
+  if (!fastEligible) {
+    display(bus, fb, prev, mode, turnOff);
+    return false;
+  }
+  _absoluteInput = false;
+  _directGrayPass = false;
+  _dtm1StaleAfterBase = false;
+  _grayState.lastBaseWasPartial = true;
+  loadBankCdi(bus, 0x29, 0x07, _cfg.fast);
+  bus.sendPlaneFlipped(CMD_DTM2, fb, _h, _wb);
+  if (!_isScreenOn) {
+    bus.cmd(CMD_POWER_ON);
+    bus.waitBusy(" X3_PON");
+    _isScreenOn = true;
+  }
+  bus.cmd(CMD_DISPLAY_REFRESH);
+  _pendingRefresh = true;
+  _pendingGrayBase = false;
+  _pendingTurnOff = turnOff;
+  return true;
+}
+
+void Uc8253X3Driver::displayFinish(EpdBus& bus, const uint8_t* fb) {
+  if (!_pendingRefresh) return;
+  const bool wasGrayBase = _pendingGrayBase;
+  const bool turnOff = _pendingTurnOff;
+  _pendingRefresh = false;
+  _pendingGrayBase = false;
+  _pendingTurnOff = false;
+  bus.waitRefreshComplete(" X3_DRF");
+  if (turnOff) {
+    bus.cmd(CMD_POWER_OFF);
+    bus.waitBusy(" X3_POF");
+    _isScreenOn = false;
+  }
+  if (wasGrayBase) {
+    // Defer DTM1 resync: gray strip uploads immediately overwrite DTM1, and an
+    // abort routes through cleanupGrayscaleBuffers() which syncs DTM1 from fb.
+    _redRamSynced = false;
+    _dtm1StaleAfterBase = true;
+  } else if (fb) {
+    bus.sendPlaneFlipped(CMD_DTM1, fb, _h, _wb);
+    bus.cmd(CMD_DATA_STOP);
+    _grayState.lsbValid = false;
+    _redRamSynced = true;
+    _dtm1StaleAfterBase = false;
+  }
+}
+
+bool Uc8253X3Driver::displayGrayscaleBaseStart(EpdBus& bus, const uint8_t* fb, RefreshMode fallback, bool turnOff) {
+  _absoluteInput = false;
+  _directGrayPass = false;
+  const bool cleanBaseNeeded =
+      _inGrayscaleMode || fallback != RefreshMode::Fast || !_redRamSynced || _grayState.lsbValid ||
+      _forceFullSyncNext || _initialFullSyncsRemaining > 0;
+  if (cleanBaseNeeded) {
+    displayGrayscaleBase(bus, fb, fallback, turnOff);
+    return false;
+  }
+  bus.sendPlaneFlipped(CMD_DTM2, fb, _h, _wb);
+  loadBankCdi(bus, 0xA9, 0x07, _cfg.preBwMid);
+  if (!_isScreenOn) {
+    bus.cmd(CMD_POWER_ON);
+    bus.waitBusy(" X3_PON");
+    _isScreenOn = true;
+  }
+  bus.cmd(CMD_DISPLAY_REFRESH);
+  _pendingRefresh = true;
+  _pendingGrayBase = true;
+  _pendingTurnOff = turnOff;
+  return true;
 }
 
 void Uc8253X3Driver::beginGrayscale(EpdBus& bus, const uint8_t* fb, GrayscaleMode mode, RefreshMode fallback,
@@ -487,6 +565,7 @@ void Uc8253X3Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, c
   triggerRefresh(bus, turnOff);
 
   _redRamSynced = false;
+  _dtm1StaleAfterBase = false;
   _forceFullSyncNext = false;
   _forcedConditionPassesNext = 0;
   _grayState.lsbValid = false;
@@ -509,16 +588,22 @@ void Uc8253X3Driver::cleanupGrayscaleBuffers(EpdBus& bus, const uint8_t* bw) {
   if (!bw) {
     _grayState.lsbValid = false;
     _redRamSynced = false;
+    _dtm1StaleAfterBase = false;
     return;
   }
-  // Rebase both planes from the restored BW buffer (same data to DTM1 + DTM2).
-  bus.sendPlaneFlipped(CMD_DTM2, bw, _h, _wb);
-  bus.cmd(CMD_DATA_STOP);
-  bus.sendPlaneFlipped(CMD_DTM1, bw, _h, _wb);
-  bus.cmd(CMD_DATA_STOP);
-  // Both planes now hold the rebased BW frame; this is the per-page cleanup the
-  // tiled AA reader path runs, so leaving lsbValid true here is what pins
-  // cleanBaseNeeded on in steady state.
+  if (_dtm1StaleAfterBase && !_grayState.lsbValid) {
+    // Pre-strip abort after displayGrayscaleBaseStart: DTM2 already holds bw,
+    // only DTM1 is stale from the previous frame.
+    bus.sendPlaneFlipped(CMD_DTM1, bw, _h, _wb);
+    bus.cmd(CMD_DATA_STOP);
+  } else {
+    // Rebase both planes from the restored BW buffer (same data to DTM1 + DTM2).
+    bus.sendPlaneFlipped(CMD_DTM2, bw, _h, _wb);
+    bus.cmd(CMD_DATA_STOP);
+    bus.sendPlaneFlipped(CMD_DTM1, bw, _h, _wb);
+    bus.cmd(CMD_DATA_STOP);
+  }
+  _dtm1StaleAfterBase = false;
   _grayState.lsbValid = false;
   _redRamSynced = true;
   _forceFullSyncNext = false;
@@ -542,12 +627,14 @@ void Uc8253X3Driver::grayscaleRevert(EpdBus& bus, const uint8_t* fb) {
   // path every page.
   _grayState.lsbValid = false;
   _redRamSynced = true;
+  _dtm1StaleAfterBase = false;
 }
 
 void Uc8253X3Driver::requestResync(uint8_t settlePasses) {
   _grayState = {};
   _absoluteInput = false;
   _directGrayPass = false;
+  _dtm1StaleAfterBase = false;
   _forceFullSyncNext = true;
   _forcedConditionPassesNext = settlePasses;
 }
@@ -561,6 +648,10 @@ void Uc8253X3Driver::deepSleep(EpdBus& bus) {
   _grayState = {};
   _absoluteInput = false;
   _directGrayPass = false;
+  _dtm1StaleAfterBase = false;
+  _pendingRefresh = false;
+  _pendingGrayBase = false;
+  _pendingTurnOff = false;
   if (_isScreenOn) {
     bus.cmd(CMD_POWER_OFF);
     bus.waitBusy(" X3 power-down");
