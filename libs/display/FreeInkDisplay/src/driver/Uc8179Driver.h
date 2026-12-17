@@ -70,6 +70,12 @@ class Uc8179Driver : public PanelDriver {
   void setReaderRefresh(bool reading) override { _readerRefresh = reading; }
   void begin(EpdBus& bus) override;
   void deepSleep(EpdBus& bus) override;
+  void powerOffBetweenFrames(EpdBus& bus) override {
+    if (!_isScreenOn) return;
+    bus.cmd(0x02);
+    bus.waitBusy("8179_POF");
+    _isScreenOn = false;
+  }
   void refreshVcom(EpdBus& bus) override;
   // Measured on an X4 Pro with a gray chart through the sleep image path: dark
   // and light gray at 0.24 and 0.70 of the way from black to white.

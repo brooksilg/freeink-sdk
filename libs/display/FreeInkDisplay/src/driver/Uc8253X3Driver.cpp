@@ -167,6 +167,7 @@ void Uc8253X3Driver::begin(EpdBus& bus) {
   _absoluteInput = false;
   _directGrayPass = false;
   _directGrayOnPanel = false;
+  _poweredOffBetweenFrames = false;
   initController(bus);
 }
 
@@ -181,9 +182,10 @@ void Uc8253X3Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev
     _redRamSynced = false;
     _inGrayscaleMode = false;
   }
-  if (!_isScreenOn && !turnOff) {
+  if (!_isScreenOn && !turnOff && !_poweredOffBetweenFrames) {
     mode = RefreshMode::Half;  // wake transition gets a stronger waveform
   }
+  _poweredOffBetweenFrames = false;
   if (_inGrayscaleMode) {
     grayscaleRevert(bus, fb);
   }
@@ -290,12 +292,13 @@ void Uc8253X3Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev
 
 bool Uc8253X3Driver::displayStart(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) {
   const bool fastEligible = mode == RefreshMode::Fast && !_directGrayOnPanel && !_inGrayscaleMode &&
-                            (_isScreenOn || turnOff) && _redRamSynced && _initialFullSyncsRemaining == 0 &&
-                            !_forceFullSyncNext;
+                            (_isScreenOn || turnOff || _poweredOffBetweenFrames) && _redRamSynced &&
+                            _initialFullSyncsRemaining == 0 && !_forceFullSyncNext;
   if (!fastEligible) {
     display(bus, fb, prev, mode, turnOff);
     return false;
   }
+  _poweredOffBetweenFrames = false;
   _absoluteInput = false;
   _directGrayPass = false;
   _dtm1StaleAfterBase = false;
@@ -351,6 +354,7 @@ bool Uc8253X3Driver::displayGrayscaleBaseStart(EpdBus& bus, const uint8_t* fb, R
     displayGrayscaleBase(bus, fb, fallback, turnOff);
     return false;
   }
+  _poweredOffBetweenFrames = false;
   bus.sendPlaneFlipped(CMD_DTM2, fb, _h, _wb);
   loadBankCdi(bus, 0xA9, 0x07, _cfg.preBwMid);
   if (!_isScreenOn) {
@@ -644,6 +648,14 @@ void Uc8253X3Driver::skipInitialResync() {
   _redRamSynced = true;
 }
 
+void Uc8253X3Driver::powerOffBetweenFrames(EpdBus& bus) {
+  if (!_isScreenOn) return;
+  bus.cmd(CMD_POWER_OFF);
+  bus.waitBusy(" X3_POF");
+  _isScreenOn = false;
+  _poweredOffBetweenFrames = true;
+}
+
 void Uc8253X3Driver::deepSleep(EpdBus& bus) {
   _grayState = {};
   _absoluteInput = false;
@@ -652,6 +664,7 @@ void Uc8253X3Driver::deepSleep(EpdBus& bus) {
   _pendingRefresh = false;
   _pendingGrayBase = false;
   _pendingTurnOff = false;
+  _poweredOffBetweenFrames = false;
   if (_isScreenOn) {
     bus.cmd(CMD_POWER_OFF);
     bus.waitBusy(" X3 power-down");

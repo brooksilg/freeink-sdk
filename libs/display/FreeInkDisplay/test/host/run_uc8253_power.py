@@ -139,6 +139,13 @@ int main() {
  d.cleanupGrayscaleBuffers(bus, fb2.data());
  assert(bus.oldWrites == oldBefore + 1 && bus.newWrites == newBefore + 1);
  assert(bus.oldPlane == fb2 && bus.newPlane == fb2);
+ // Idle powerOffBetweenFrames drops rails without triggering a cold-start Half/Full promote.
+ const auto refBeforePof = bus.refreshes;
+ const auto ponBeforePof = bus.powerOns;
+ d.powerOffBetweenFrames(bus);
+ assert(d.displayStart(bus, fb2.data(), nullptr, freeink::RefreshMode::Fast, false));
+ d.displayFinish(bus, fb2.data());
+ assert(bus.refreshes == refBeforePof + 1 && bus.powerOns == ponBeforePof + 1);
  std::cout << "PASS: UC8253 boot cleans, async fast/gray base, DTM1 pre-strip abort cleanup, power and Direct grayscale\\n";
 }
 """)
