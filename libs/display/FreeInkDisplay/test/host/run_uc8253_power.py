@@ -46,7 +46,7 @@ class EpdBus {
   uint8_t command=0;
 public:
   std::vector<uint8_t> oldPlane, newPlane, lastBank, rawRegisters;
-  unsigned powerOns=0, refreshes=0, pollingRefreshWaits=0, interruptWaits=0;
+  unsigned powerOns=0, refreshes=0, pollingRefreshWaits=0, interruptWaits=0, oldWrites=0, newWrites=0;
   void cmd(uint8_t c) { command=c; if(c == 4) ++powerOns; if(c == 0x12) ++refreshes; }
   void cmdData2(uint8_t c, uint8_t a, uint8_t b) { cmd(c); data(a); data(b); }
   void data(uint8_t) {}
@@ -59,7 +59,8 @@ public:
   }
   void cmdData(uint8_t c, const uint8_t* p, size_t n) { cmd(c); data(p,n); }
   void sendPlaneFlipped(uint8_t c, const uint8_t* p, uint16_t h, uint16_t wb) {
-    (c == 0x10 ? oldPlane : newPlane).assign(p,p+size_t(h)*wb);
+    if (c == 0x10) { ++oldWrites; oldPlane.assign(p,p+size_t(h)*wb); }
+    else { ++newWrites; newPlane.assign(p,p+size_t(h)*wb); }
   }
   void fillPlane(uint8_t c, uint8_t v, uint16_t h, uint16_t wb) {
     (c == 0x10 ? oldPlane : newPlane).assign(size_t(h)*wb,v);
@@ -82,11 +83,12 @@ public:
 int main() {
  freeink::EpdBus bus; freeink::Uc8253X3Driver d;
  const auto caps = d.grayscaleCapabilities();
- assert(caps.supported() && caps.stripUploads && !caps.asyncBase && !caps.stagingWhileBusy);
+ assert(caps.supported() && caps.stripUploads && caps.asyncBase && !caps.stagingWhileBusy);
  assert(d.grayscaleCapabilities(freeink::GrayscaleMode::Direct).base == freeink::GrayscaleBase::Combined);
  std::vector<uint8_t> fb(792/8*528, 0xAA); d.begin(bus);
- // Rollback: both splash and first real screen clean; only the third paint is fast.
- assert(!d.supportsAsyncDisplay());
+ // Both splash and first real screen clean synchronously; steady-state fast defers.
+ assert(d.supportsAsyncDisplay());
+ assert(d.supportsDeferredGrayscaleBase());
  assert(!d.displayStart(bus,fb.data(),nullptr,freeink::RefreshMode::Fast,false));
  assert(bus.refreshes == 2 && bus.pollingRefreshWaits == 2);
  assert(bus.oldPlane == fb && bus.newPlane == fb);
@@ -94,8 +96,9 @@ int main() {
  assert(bus.refreshes == 2);
  d.display(bus,fb.data(),nullptr,freeink::RefreshMode::Fast,false);
  assert(bus.refreshes == 5 && bus.pollingRefreshWaits == 5);
- d.display(bus,fb.data(),nullptr,freeink::RefreshMode::Fast,false);
- assert(bus.refreshes == 6 && bus.pollingRefreshWaits == 6 && bus.interruptWaits == 0);
+ assert(d.displayStart(bus,fb.data(),nullptr,freeink::RefreshMode::Fast,false));
+ d.displayFinish(bus,fb.data());
+ assert(bus.refreshes == 6 && bus.interruptWaits == 1);
  assert(bus.powerOns == 1);
  d.display(bus,fb.data(),nullptr,freeink::RefreshMode::Full,false);
  assert(bus.powerOns == 1);
@@ -124,8 +127,19 @@ int main() {
  d.cleanupGrayscaleBuffers(bus, fb.data());
  const auto before = bus.refreshes;
  d.beginGrayscale(bus, fb.data(), freeink::GrayscaleMode::Absolute, freeink::RefreshMode::Half, false);
- assert(bus.refreshes == before + 1 && bus.interruptWaits == 0);
- std::cout << "PASS: UC8253 rollback boot cleans, blocking polling, gray baseline, power and Direct grayscale\\n";
+ assert(bus.refreshes == before + 1);
+ // Async grayscale base skips redundant DTM1 write; pre-strip abort cleanup writes only DTM1.
+ d.cleanupGrayscaleBuffers(bus, fb.data());
+ std::vector<uint8_t> fb2(792/8*528, 0x55);
+ const auto oldBefore = bus.oldWrites;
+ const auto newBefore = bus.newWrites;
+ assert(d.displayGrayscaleBaseStart(bus, fb2.data(), freeink::RefreshMode::Fast, false));
+ d.displayFinish(bus, fb2.data());
+ assert(bus.oldWrites == oldBefore && bus.newWrites == newBefore + 1);
+ d.cleanupGrayscaleBuffers(bus, fb2.data());
+ assert(bus.oldWrites == oldBefore + 1 && bus.newWrites == newBefore + 1);
+ assert(bus.oldPlane == fb2 && bus.newPlane == fb2);
+ std::cout << "PASS: UC8253 boot cleans, async fast/gray base, DTM1 pre-strip abort cleanup, power and Direct grayscale\\n";
 }
 """)
     exe = root / "test_uc8253_power"
