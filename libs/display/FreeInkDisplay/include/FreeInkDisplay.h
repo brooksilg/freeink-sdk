@@ -234,6 +234,8 @@ class FreeInkDisplay {
   // bus/render lock as drawing, after ALL grayscale uploads and cleanup.
   // Completes pending refreshes, then powers down analog circuitry, not RAM.
   void powerOffBetweenFrames();
+  // See PanelDriver::setHoldRailsBetweenFrames(). No-op on drivers that already keep rails up.
+  void setHoldRailsBetweenFrames(bool hold);
   // True when the selected driver can use an ordinary deferred B/W refresh as
   // the base for a following grayscale pass.
   bool supportsAsyncGrayscaleBase() const;

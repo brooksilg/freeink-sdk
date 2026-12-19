@@ -50,6 +50,8 @@ class Ssd2677Driver : public PanelDriver {
   void deepSleep(EpdBus& bus) override;
   void imageGrayLevels(uint8_t levels[4]) const override;
   void powerOffBetweenFrames(EpdBus& bus) override;
+  // Picco: keep rails up between fast reader/UI frames; the host powers down after idle.
+  void setHoldRailsBetweenFrames(bool hold) override { _holdRails = hold; }
   void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) override;
 
   // Overlay AA with the Picco's uploaded gray LUT on both boards. Sticky also
@@ -101,6 +103,7 @@ class Ssd2677Driver : public PanelDriver {
   bool _darkBackground = false;  // facade renders inverted frames
   bool _glassUnknown = false;    // begin() ran and nothing has been painted since
   bool _needsPowerOn = true;
+  bool _holdRails = false;  // host-owned idle power-down (Smart); see setHoldRailsBetweenFrames
   bool _powerSettling = false;  // a power command was sent without waiting for BUSY
   unsigned long _powerCommandMs = 0;
   bool _needsInitialFull = true;
