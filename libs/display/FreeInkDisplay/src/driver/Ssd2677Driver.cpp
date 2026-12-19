@@ -327,7 +327,8 @@ void Ssd2677Driver::display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev,
   // Real old plane for every mode: old == new gives each pixel the no-change drive.
   sendPacked(bus, _old, fb);
   const auto* fastLut = redraw ? lut_picco_se0400_fast : lut_picco_se0400_mode3;
-  const bool keepPower = mode == RefreshMode::Fast && !redraw;
+  // Stock powers off after every redraw; with host-held rails only cleans (and turnOff) do.
+  const bool keepPower = mode == RefreshMode::Fast && (!redraw || (_holdRails && !turnOff));
   refreshWith(bus, mode == RefreshMode::Fast ? fastLut : lut_picco_se0400_full, !keepPower);
   if (_old) memcpy(_old, fb, size);  // new becomes old for the next frame
   _needsInitialFull = false;
@@ -533,9 +534,10 @@ void Ssd2677Driver::displayGray(EpdBus& bus, const uint8_t* fb, bool turnOff, co
       return;
     }
     if (isSticky()) _latchedWaveform = LATCH_REINIT;
-    // Stock reader pages power off. The Picco does not wait for it here.
+    // Stock reader pages power off. The Picco does not wait for it here, and skips it while
+    // the host holds the rails (it powers down after idle instead).
     if (isSticky()) powerOffBetweenFrames(bus);
-    else powerOffLater(bus);
+    else if (!_holdRails || turnOff) powerOffLater(bus);
     // B/W history: the page's base, with its gray pixels flagged so the next
     // B/W frame drives each of them to its target.
     const uint32_t size = geometry().bufferSize;

@@ -674,6 +674,10 @@ void FreeInkDisplay::powerOffBetweenFrames() {
   _driver->powerOffBetweenFrames(_bus);
 }
 
+void FreeInkDisplay::setHoldRailsBetweenFrames(const bool hold) {
+  if (_driver) _driver->setHoldRailsBetweenFrames(hold);
+}
+
 bool FreeInkDisplay::supportsAsyncRefresh() const {
   return !_inverted && !_inversionDirty && _driver != nullptr && _driver->supportsAsyncDisplay();
 }

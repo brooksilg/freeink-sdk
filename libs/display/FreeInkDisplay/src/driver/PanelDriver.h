@@ -76,6 +76,12 @@ class PanelDriver {
   // Retain controller RAM and the partial-refresh baseline; never reset/sleep.
   virtual void powerOffBetweenFrames(EpdBus& bus) { (void)bus; }
 
+  // Host policy: keep the panel rails up between ordinary page refreshes on drivers that
+  // otherwise power down after every frame (Picco SSD2677 stock parity). The host then owns
+  // power-down via powerOffBetweenFrames() (e.g. after an idle timeout) and deepSleep().
+  // A turnOff request on an individual refresh still powers down. Default: no-op.
+  virtual void setHoldRailsBetweenFrames(bool hold) { (void)hold; }
+
   // --- core paint path (load RAM + refresh) ---
   virtual void display(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, RefreshMode mode, bool turnOff) = 0;
   virtual void displayWindow(EpdBus& bus, const uint8_t* fb, const uint8_t* prev, uint16_t x, uint16_t y, uint16_t w,
